@@ -26,7 +26,15 @@ import chromadb
 from chromadb.utils import embedding_functions
 
 from .models import VideoMeta
-from .config import get_config_path, get_output_dir, get_cache_dir, get_chroma_dir, load_config
+from .config import (
+    get_config_path,
+    get_output_dir,
+    get_cache_dir,
+    get_chroma_dir,
+    load_config,
+    safe_name,
+    source_key,
+)
 
 # Setup logging
 logging.basicConfig(
@@ -113,30 +121,50 @@ class YouTubeChannelProcessor:
     
     def get_channel_id_from_name(self, channel_name: str) -> Optional[str]:
         """
-        Resolve channel ID from channel name/username
-        
+        Resolve channel ID from a channel's handle (preferred, exact) or
+        display name (fallback, fuzzy).
+
         Args:
-            channel_name: Channel name, username, or custom URL
-            
+            channel_name: Channel handle (e.g. "@SciFiLoreVault") or display name
+
         Returns:
             Channel ID or None if not found
         """
         client = self._get_youtube_client()
-        
+
+        # forHandle is an exact lookup against a channel's @handle -- unlike
+        # search, it can't silently match the wrong channel. Try it first,
+        # whether or not the caller included the leading "@".
+        handle = channel_name if channel_name.startswith("@") else f"@{channel_name}"
         try:
-            # Try search first (handles channel names, usernames, custom URLs)
+            handle_response = client.channels().list(part="id", forHandle=handle).execute()
+            if handle_response.get("items"):
+                channel_id = handle_response["items"][0]["id"]
+                logger.info(f"Found channel ID {channel_id} for handle '{handle}'")
+                return channel_id
+        except HttpError as e:
+            logger.debug(f"forHandle lookup failed for '{handle}': {e}")
+
+        logger.warning(
+            f"No exact handle match for '{channel_name}' -- falling back to fuzzy "
+            f"channel search. This can silently match the WRONG channel with a "
+            f"similar name; prefer setting channel_id explicitly in sources.config."
+        )
+        try:
+            # Fuzzy text search (handles arbitrary display names/usernames, but
+            # is NOT an exact match -- use only as a last resort).
             search_response = client.search().list(
                 q=channel_name,
                 type="channel",
                 part="id",
                 maxResults=1
             ).execute()
-            
+
             if search_response.get("items"):
                 channel_id = search_response["items"][0]["id"]["channelId"]
-                logger.info(f"Found channel ID {channel_id} for '{channel_name}'")
+                logger.info(f"Found channel ID {channel_id} for '{channel_name}' via fuzzy search")
                 return channel_id
-            
+
             # Try channels.list with forUsername if channel_name looks like username
             if not channel_name.startswith("UC") and not "/" in channel_name:
                 channels_response = client.channels().list(
@@ -144,15 +172,15 @@ class YouTubeChannelProcessor:
                     forUsername=channel_name,
                     maxResults=1
                 ).execute()
-                
+
                 if channels_response.get("items"):
                     channel_id = channels_response["items"][0]["id"]
                     logger.info(f"Found channel ID {channel_id} for username '{channel_name}'")
                     return channel_id
-            
+
             logger.warning(f"Could not find channel ID for '{channel_name}'")
             return None
-            
+
         except HttpError as e:
             logger.error(f"Error searching for channel '{channel_name}': {e}")
             return None
@@ -472,20 +500,28 @@ class YouTubeChannelProcessor:
         self,
         channel_name: str,
         channel_id: Optional[str] = None,
+        key: Optional[str] = None,
         daily_cap: int = 5,
         max_results: int = 500,
         sleep_s: float = 0.6
     ) -> Tuple[str, Dict]:
         """
         Process a YouTube channel and generate JSONL output
-        
+
         Args:
-            channel_name: Display name for the channel (for file naming)
-            channel_id: Channel ID (will be resolved from channel_name if not provided)
+            channel_name: Display name for the channel (for logging, and as a
+                fallback for file naming / ID resolution if 'key'/'channel_id'
+                aren't given)
+            channel_id: Channel ID (resolved from channel_name if not provided --
+                resolution is best-effort and can be wrong; pass this explicitly
+                whenever possible)
+            key: Stable slug for cache/output/collection naming (e.g. from
+                sources.config's 'name' field via source_key()). Falls back to
+                a sanitized channel_name if not given.
             daily_cap: Maximum videos to process per day
             max_results: Maximum videos to consider from channel
             sleep_s: Sleep time between API calls
-            
+
         Returns:
             Tuple of (jsonl_path, stats_dict)
         """
@@ -494,11 +530,12 @@ class YouTubeChannelProcessor:
             channel_id = self.get_channel_id_from_name(channel_name)
             if not channel_id:
                 raise ValueError(f"Could not resolve channel ID for '{channel_name}'")
-        
-        # Setup file paths
-        safe_name = "".join(c if c.isalnum() or c in ('_', '-') else '_' for c in channel_name)
-        cache_path = str(self.cache_dir / f"{safe_name}_cache.json")
-        jsonl_path = str(self.out_dir / f"{safe_name}_transcripts.jsonl")
+
+        # Setup file paths -- keyed by the stable slug, not the free-text display
+        # name, so a display-name spelling change can never orphan/duplicate data.
+        name_key = key or safe_name(channel_name)
+        cache_path = str(self.cache_dir / f"{name_key}_cache.json")
+        jsonl_path = str(self.out_dir / f"{name_key}_transcripts.jsonl")
         
         # Load cache and check daily cap
         cache = self.load_cache(cache_path)
@@ -604,9 +641,9 @@ class YouTubeChannelProcessor:
                     "published_at": v.published_at,
                     "url": v.url,
                     "channel_title": v.channel_title,
-                    "source": safe_name,
+                    "source": name_key,
                 })
-                
+
                 # Extract canon facts
                 canon_text = self.canonize(ch)
                 if canon_text:
@@ -619,7 +656,7 @@ class YouTubeChannelProcessor:
                         "published_at": v.published_at,
                         "url": v.url,
                         "channel_title": v.channel_title,
-                        "source": safe_name,
+                        "source": name_key,
                         "source_chunk_id": doc_id,
                         "extraction": "heuristic_v0",
                     })
@@ -630,8 +667,8 @@ class YouTubeChannelProcessor:
                 canon_col = self.canon_collection
             else:
                 # Create per-channel collections
-                raw_col_name = f"{safe_name}_raw"
-                canon_col_name = f"{safe_name}_canon"
+                raw_col_name = f"{name_key}_raw"
+                canon_col_name = f"{name_key}_canon"
                 
                 raw_col = self.chroma_client.get_or_create_collection(
                     name=raw_col_name,
@@ -667,16 +704,17 @@ class YouTubeChannelProcessor:
         for source in sources:
             channel_name = source.get("channel_name") or source.get("name", "")
             channel_id = source.get("channel_id")
-            
+
             if not channel_name:
                 logger.warning(f"Skipping source without channel_name: {source}")
                 continue
-            
+
             try:
                 logger.info(f"Processing channel: {channel_name}")
                 jsonl_path, stats = self.process_channel(
                     channel_name=channel_name,
                     channel_id=channel_id,
+                    key=source_key(source),
                     daily_cap=daily_cap,
                     max_results=max_results,
                     sleep_s=sleep_s

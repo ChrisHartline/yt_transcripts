@@ -23,7 +23,7 @@ dotenv.load_dotenv()
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
-from .config import load_config
+from .config import load_config, source_key
 from .query_service import QueryService, find_channel_entry, list_configured_channels
 from .video_utils import check_video_status, extract_video_id
 
@@ -231,8 +231,8 @@ def check_channel_for_new_videos(params: CheckChannelInput) -> str:
         if not channel_id:
             return json.dumps({"error": f"Could not resolve channel ID for '{channel_name}'"})
 
-    safe = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in channel_name)
-    cache_path = str(processor.cache_dir / f"{safe}_cache.json")
+    key = source_key(entry)
+    cache_path = str(processor.cache_dir / f"{key}_cache.json")
     cache = processor.load_cache(cache_path)
 
     videos = processor.list_videos_from_channel(channel_id, max_results=params.max_results)
@@ -301,6 +301,7 @@ def ingest_channel_videos(params: IngestChannelInput) -> str:
     jsonl_path, stats = processor.process_channel(
         channel_name=channel_name,
         channel_id=entry.get("channel_id"),
+        key=source_key(entry),
         daily_cap=daily_cap,
         max_results=max_results,
         sleep_s=sleep_s,

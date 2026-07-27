@@ -13,11 +13,7 @@ from typing import Dict, List, Optional
 import chromadb
 from chromadb.utils import embedding_functions
 
-from .config import get_chroma_dir, get_output_dir, load_config
-
-
-def safe_name(channel_name: str) -> str:
-    return "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in channel_name)
+from .config import get_chroma_dir, get_output_dir, load_config, source_key
 
 
 def find_channel_entry(config: Dict, channel: str) -> Optional[Dict]:
@@ -38,7 +34,7 @@ def list_configured_channels() -> List[Dict]:
     for source in config.get("sources", []):
         name = source.get("name", "")
         channel_name = source.get("channel_name", "")
-        sname = safe_name(channel_name or name)
+        sname = source_key(source)
         result.append({
             "name": name,
             "channel_name": channel_name,
@@ -81,7 +77,7 @@ class QueryService:
                 "raw": os.getenv("RAW_COLLECTION", "raw_chunks"),
                 "canon": os.getenv("CANON_COLLECTION", "canon_facts"),
             }
-        sname = safe_name(entry.get("channel_name") or entry.get("name", ""))
+        sname = source_key(entry)
         return {"raw": f"{sname}_raw", "canon": f"{sname}_canon"}
 
     def search(
@@ -156,7 +152,7 @@ class QueryService:
             known = [c.get("name") for c in config.get("sources", [])]
             return {"error": f"Unknown channel '{channel}'. Configured channels: {known}"}
 
-        sname = safe_name(entry.get("channel_name") or entry.get("name", ""))
+        sname = source_key(entry)
         jsonl_path = get_output_dir() / f"{sname}_transcripts.jsonl"
         if not jsonl_path.exists():
             return {"videos": [], "note": "No videos ingested yet for this channel."}

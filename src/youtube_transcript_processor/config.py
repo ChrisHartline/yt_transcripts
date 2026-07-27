@@ -57,6 +57,29 @@ def load_config(config_path: str = None) -> Dict:
     """Load configuration from JSON file"""
     if config_path is None:
         config_path = get_config_path()
-    
+
     with open(config_path, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def safe_name(name: str) -> str:
+    """Sanitize a string into a filesystem/collection-safe slug."""
+    return "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in name)
+
+
+def source_key(source: Dict) -> str:
+    """
+    Stable slug identifying a configured channel, used for cache filenames,
+    JSONL output filenames, and Chroma collection names.
+
+    Prefers the curated 'name' slug over 'channel_name' (the human display
+    name). channel_name is free text ("SciFi Lore Vault" vs "Sci-Fi Lore
+    Vault") and sanitizing it can silently produce a different key for what's
+    supposed to be the same channel -- which is exactly how this repo ended up
+    with two caches for one channel. 'name' is written once, deliberately, and
+    doesn't drift.
+    """
+    name = source.get("name")
+    if name:
+        return safe_name(name)
+    return safe_name(source.get("channel_name", ""))
