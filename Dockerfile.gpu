@@ -1,0 +1,33 @@
+# GPU build: uses PyTorch + CUDA base so we don't compile/download CUDA in-pipeline.
+# Run with: docker run --gpus all ...
+# Requires: Docker with NVIDIA Container Toolkit (Linux) or WSL2 + GPU passthrough (Windows).
+# syntax=docker/dockerfile:1
+FROM pytorch/pytorch:2.1.0-cuda12.1-cudnn8-runtime
+
+LABEL maintainer="youtube-transcript-processor"
+LABEL description="YouTube transcript processor with ChromaDB (GPU)"
+LABEL name="yt_transcripts"
+
+WORKDIR /app
+
+# Copy requirements first for better caching
+COPY requirements.txt .
+
+# PyTorch/CUDA already in base; install the rest (sentence-transformers will use existing torch)
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --no-cache-dir -r requirements.txt
+
+# Copy package source
+COPY src/ ./src/
+COPY setup.py .
+
+RUN pip install --no-cache-dir -e .
+
+RUN mkdir -p /app/data/output /app/data/cache /app/data/chromadb /app/config
+
+ENV CONFIG_PATH=/app/config/sources.config
+ENV OUTPUT_DIR=/app/data/output
+ENV CACHE_DIR=/app/data/cache
+ENV CHROMA_DIR=/app/data/chromadb
+
+CMD ["yt-processor", "--run-once"]

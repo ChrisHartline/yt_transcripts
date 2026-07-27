@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "youtube-transcripts": {
+      "command": "V:/ProjectsGit/youtube_transcripts/venv/Scripts/python.exe",
+      "args": ["-m", "youtube_transcript_processor.mcp_server"],
+      "cwd": "V:/ProjectsGit/youtube_transcripts",
+      "env": {
+        "HF_HUB_OFFLINE": "1"
+      }
+    }
+  }
+}

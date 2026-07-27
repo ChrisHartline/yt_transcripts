@@ -1,0 +1,8 @@
+chromadb
+sentence-transformers
+tqdm
+youtube-transcript-api
+schedule
+google-api-python-client
+python-dotenv
+mcp
